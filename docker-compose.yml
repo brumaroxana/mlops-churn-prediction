@@ -1,0 +1,28 @@
+# Local run: API + PostgreSQL.   docker compose up --build   ->  http://localhost:8000/docs
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: churn
+      POSTGRES_USER: churn
+      POSTGRES_PASSWORD: churn-local-only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U churn -d churn"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build: ./api
+    image: churn-api:local
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://churn:churn-local-only@db:5432/churn
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

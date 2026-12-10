@@ -1,0 +1,50 @@
+$schema: https://azuremlschemas.azureedge.net/latest/pipelineJob.schema.json
+type: pipeline
+display_name: churn-training-pipeline
+experiment_name: churn-prediction
+description: Clean data, split, train 3 candidate models, keep the best one
+
+settings:
+  default_compute: azureml:cpu-cluster
+
+inputs:
+  raw_data:
+    type: uri_file
+    path: azureml:telco-churn-raw@latest
+  test_size: 0.2
+
+outputs:
+  model_output:
+    type: uri_folder
+
+jobs:
+  prep:
+    type: command
+    display_name: prepare-data
+    code: ../src
+    environment: azureml:churn-train-env@latest
+    command: >-
+      python prep.py
+      --data ${{inputs.raw_data}}
+      --test-size ${{inputs.test_size}}
+      --output ${{outputs.prepared}}
+    inputs:
+      raw_data: ${{parent.inputs.raw_data}}
+      test_size: ${{parent.inputs.test_size}}
+    outputs:
+      prepared:
+        type: uri_folder
+
+  train:
+    type: command
+    display_name: train-models
+    code: ../src
+    environment: azureml:churn-train-env@latest
+    command: >-
+      python train.py
+      --data ${{inputs.prepared}}
+      --model-output ${{outputs.model}}
+    inputs:
+      prepared: ${{parent.jobs.prep.outputs.prepared}}
+    outputs:
+      model: ${{parent.outputs.model_output}}

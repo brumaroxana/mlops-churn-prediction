@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+mlruns/
+.model_download/
+
+# Data is downloaded by scripts/download_data.sh and versioned as an Azure ML data asset
+data/
+
+# Models come from the Azure ML model registry (scripts/azure_train.sh)
+api/model/

@@ -1,0 +1,92 @@
+# MLOps pipeline: retrain in Azure ML -> register model -> build & push image -> deploy to Kubernetes.
+# Runs when training code / Azure ML config changes on main, or by hand (Actions tab -> Run workflow).
+name: MLOps - train, package, deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to Kubernetes after building
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "azureml/**"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  train:
+    # Automatic runs only once Azure is connected (repository variable AZURE_ENABLED=true)
+    if: github.event_name == 'workflow_dispatch' || vars.AZURE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      model_version: ${{ steps.train.outputs.model_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+      - run: az extension add --name ml --only-show-errors
+      - run: bash scripts/download_data.sh
+      - name: Update data asset (new version only if the file changed)
+        run: |
+          source scripts/config.sh
+          az ml data create --file azureml/data.yml $AML --output none
+          az ml environment create --file azureml/environment.yml $AML --output none
+      - name: Run Azure ML pipeline and register model
+        id: train
+        run: bash scripts/azure_train.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: api/model
+
+  build:
+    needs: train
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: api/model
+      - id: meta
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/$OWNER/churn-api:model-v${{ needs.train.outputs.model_version }}" >> "$GITHUB_OUTPUT"
+          echo "latest=ghcr.io/$OWNER/churn-api:latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: api
+          push: true
+          build-args: MODEL_VERSION=${{ needs.train.outputs.model_version }}
+          tags: |
+            ${{ steps.meta.outputs.image }}
+            ${{ steps.meta.outputs.latest }}
+
+  deploy:
+    # The cluster runs on my own machine (k3d), so this job runs on a self-hosted runner there.
+    # Enable with repository variable DEPLOY_TO_K8S=true.
+    needs: build
+    if: vars.DEPLOY_TO_K8S == 'true' && (github.event_name == 'push' || inputs.deploy)
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply manifests and roll out the new image
+        shell: bash
+        run: |
+          kubectl apply -k k8s/
+          kubectl -n churn set image deployment/churn-api api=${{ needs.build.outputs.image }}
+          kubectl -n churn rollout status deployment/churn-api --timeout=180s

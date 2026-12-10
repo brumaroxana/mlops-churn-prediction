@@ -1,0 +1,5 @@
+$schema: https://azuremlschemas.azureedge.net/latest/data.schema.json
+name: telco-churn-raw
+type: uri_file
+path: ../data/telco_churn.csv
+description: Telco Customer Churn (Kaggle, blastchar/telco-customer-churn) - 7043 customers, 21 columns

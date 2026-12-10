@@ -1,0 +1,12 @@
+# kubectl apply -k k8s/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: churn
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - api.yaml
+images:
+  - name: churn-api
+    newName: churn-api
+    newTag: local

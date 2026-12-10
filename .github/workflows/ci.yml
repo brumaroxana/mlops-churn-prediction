@@ -1,0 +1,27 @@
+# Continuous integration: on every push / pull request, train a quick local model,
+# run the tests and check that the Docker image builds.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: bash scripts/download_data.sh
+      - name: Train a model locally (smoke test of the training code)
+        run: |
+          python src/prep.py --data data/telco_churn.csv --output data/prepared
+          python src/train.py --data data/prepared --model-output api/model
+      - run: pytest -v
+      - name: Docker image builds
+        run: docker build -t churn-api:ci api
