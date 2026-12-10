@@ -181,4 +181,4 @@ together with PostgreSQL for local testing.
 * Drift monitoring on the stored predictions in PostgreSQL.
 
 ## 6. Source code
-Repository: **[link to GitHub repo]**
+Repository (private): https://github.com/brumaroxana/mlops-churn-prediction
