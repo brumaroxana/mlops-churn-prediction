@@ -9,4 +9,4 @@ resources:
 images:
   - name: churn-api
     newName: churn-api
-    newTag: local
+    newTag: model-v1

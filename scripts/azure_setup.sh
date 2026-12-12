@@ -1,20 +1,30 @@
 #!/usr/bin/env bash
-# One-time setup of the Azure ML workspace, compute, data asset and environment.
+# One-time setup of the Azure ML workspace, compute, data asset and environment,
+# inside an existing resource group (I have Contributor rights on that group only).
 # Usage (Git Bash):  bash scripts/azure_setup.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/config.sh
 
 az extension add --name ml --upgrade --only-show-errors
-az provider register --namespace Microsoft.MachineLearningServices --wait
 
-echo ">> Resource group $RG ($LOCATION)"
-az group create --name "$RG" --location "$LOCATION" --output none
+LOCATION=$(az group show --subscription "$SUBSCRIPTION_ID" --name "$RG" --query location --output tsv)
+echo ">> Using resource group $RG ($LOCATION) in subscription $SUBSCRIPTION"
+
+STATE=$(az provider show --subscription "$SUBSCRIPTION_ID" --namespace Microsoft.MachineLearningServices \
+  --query registrationState --output tsv)
+if [ "$STATE" != "Registered" ]; then
+  echo "Resource provider Microsoft.MachineLearningServices is '$STATE'; ask the subscription owner to register it."
+  exit 1
+fi
 
 echo ">> Azure ML workspace $WS (also creates storage, key vault, app insights)"
-az ml workspace create --name "$WS" --resource-group "$RG" --location "$LOCATION" --output none
+if ! az ml workspace show --subscription "$SUBSCRIPTION_ID" --resource-group "$RG" --name "$WS" --output none 2>/dev/null; then
+  az ml workspace create --subscription "$SUBSCRIPTION_ID" --resource-group "$RG" \
+    --name "$WS" --location "$LOCATION" --tags owner=roxana.bruma purpose=mlops-assignment --output none
+fi
 
-echo ">> Compute cluster (scales to 0 when idle)"
+echo ">> Compute cluster (small VM, scales to 0 when idle)"
 az ml compute create --file azureml/compute.yml $AML --output none
 
 echo ">> Data asset"

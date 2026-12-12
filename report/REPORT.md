@@ -2,8 +2,7 @@
 
 *Roxana Bruma — MLOps home assignment 2026-2027*
 
-> Draft. Sections marked **[SCREENSHOT]** need a screenshot, and **[CHECK]** marks
-> numbers to update after the final Azure ML run.
+> Draft. Sections marked **[SCREENSHOT]** need a screenshot.
 
 ## 1. The project
 
@@ -46,7 +45,9 @@ Step 2 (`src/train.py`) trains three candidates and keeps the best one by ROC-AU
 | **Random forest** | **0.764** | **0.539** | **0.754** | **0.629** | **0.842** |
 | Hist gradient boosting | 0.754 | 0.524 | 0.786 | 0.629 | 0.838 |
 
-**[CHECK]** with the numbers from the Azure ML run.
+These are the results of the Azure ML pipeline run (`good_bean_862w8gff5n`), registered as
+`churn-model` version 1. A local run with the same seed and library versions gives exactly the
+same numbers, which shows the training is reproducible.
 
 I use `class_weight="balanced"` because the classes are imbalanced. For the business, a
 missed churner (false negative) costs more than an unnecessary retention call, so **recall**
@@ -59,8 +60,8 @@ the setup can be repeated and is under version control.
 
 | Resource | File | Why |
 |---|---|---|
-| Workspace `mlw-churn` | `scripts/azure_setup.sh` | Central place for data, jobs, models |
-| Compute cluster `cpu-cluster` | `azureml/compute.yml` | Standard_DS3_v2, **min 0 nodes**: costs nothing when idle |
+| Workspace `mlw-churn-bruma` (shared subscription "MCT STUDENT", resource group `mlops-backup`) | `scripts/azure_setup.sh` | Central place for data, jobs, models |
+| Compute cluster `cpu-cluster` | `azureml/compute.yml` | Standard_DS11_v2 (2 vCPU), **min 0 nodes**: costs nothing when idle |
 | Data asset `telco-churn-raw` | `azureml/data.yml` | Versioned dataset; every training run records which version it used |
 | Environment `churn-train-env` | `azureml/environment.yml`, `conda.yml` | Same scikit-learn version (1.5.2) as the API image, so the model loads correctly |
 | Pipeline `churn-training-pipeline` | `azureml/pipeline.yml` | Two steps: `prepare-data` → `train-models` |

@@ -30,10 +30,11 @@ cd api && uvicorn app.main:app --reload                 # http://localhost:8000/
 ## 2. Azure Machine Learning
 ```bash
 az login
-bash scripts/azure_setup.sh     # resource group, workspace, compute cluster, data asset, environment
+bash scripts/azure_setup.sh     # workspace, compute cluster, data asset, environment
 bash scripts/azure_train.sh     # runs the pipeline, registers the model, downloads it to api/model
 ```
-Change region/names with `AZ_LOCATION`, `AZ_RESOURCE_GROUP`, `AZ_WORKSPACE`.
+Defaults: subscription "MCT STUDENT", existing resource group `mlops-backup`, workspace `mlw-churn-bruma`
+(override with `AZ_SUBSCRIPTION`, `AZ_RESOURCE_GROUP`, `AZ_WORKSPACE`). After grading: `bash scripts/azure_cleanup.sh`.
 
 ## 3. Docker
 ```bash
