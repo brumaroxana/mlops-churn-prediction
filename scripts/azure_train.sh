@@ -9,8 +9,13 @@ source scripts/config.sh
 RAW_VERSION=$(az ml data show --name telco-churn-raw --label latest $AML --query version --output tsv)
 echo ">> Training on telco-churn-raw version $RAW_VERSION"
 
+# Write the transformed data to a known folder in the workspace's default datastore, so it can
+# be registered as a data asset afterwards (data assets need a datastore path, not a job path)
+PREP_PATH="azureml://datastores/workspaceblobstore/paths/churn/prepared/$(date -u +%Y%m%d-%H%M%S)-$RANDOM/"
+
 JOB=$(az ml job create --file azureml/pipeline.yml $AML \
   --set "inputs.raw_data.path=azureml:telco-churn-raw:$RAW_VERSION" \
+        "outputs.prepared_data.path=$PREP_PATH" \
   --query name --output tsv)
 echo ">> Submitted pipeline job $JOB"
 az ml job stream --name "$JOB" $AML
@@ -22,7 +27,7 @@ fi
 
 # The cleaned + split data (train.csv / test.csv) becomes a versioned data asset of its own
 PREP_VERSION=$(az ml data create --name telco-churn-prepared --type uri_folder \
-  --path "azureml://jobs/$JOB/outputs/prepared_data" \
+  --path "$PREP_PATH" \
   --description "Cleaned Telco churn data, stratified 80/20 train/test split (output of prepare-data)" \
   --set "tags.raw_data_version=$RAW_VERSION" "tags.pipeline_job=$JOB" \
   $AML --query version --output tsv)
