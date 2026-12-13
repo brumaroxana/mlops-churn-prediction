@@ -62,22 +62,30 @@ the setup can be repeated and is under version control.
 |---|---|---|
 | Workspace `mlw-churn-bruma` (shared subscription "MCT STUDENT", resource group `mlops-backup`) | `scripts/azure_setup.sh` | Central place for data, jobs, models |
 | Compute cluster `cpu-cluster` | `azureml/compute.yml` | Standard_DS11_v2 (2 vCPU), **min 0 nodes**: costs nothing when idle |
-| Data asset `telco-churn-raw` | `azureml/data.yml` | Versioned dataset; every training run records which version it used |
+| Data asset `telco-churn-raw` | `azureml/data.yml`, `scripts/register_assets.sh` | Raw dataset. A new version is only created when the file content changes (SHA-256 hash stored as a tag) |
+| Data asset `telco-churn-prepared` | `scripts/azure_train.sh` | **Transformed data**: the cleaned, stratified train/test split written by `prepare-data`, registered as a new version after every pipeline run and tagged with the raw data version it came from |
 | Environment `churn-train-env` | `azureml/environment.yml`, `conda.yml` | Same scikit-learn version (1.5.2) as the API image, so the model loads correctly |
 | Pipeline `churn-training-pipeline` | `azureml/pipeline.yml` | Two steps: `prepare-data` → `train-models` |
-| Model `churn-model` | `scripts/azure_train.sh` | Registered in the model registry, tagged with the pipeline job and git commit |
+| Model `churn-model` | `scripts/azure_train.sh` | Registered in the model registry, tagged with the pipeline job, git commit, raw and prepared data versions, and the quality-gate decision (`promoted`/`rejected`) |
 
 **[SCREENSHOT]** Workspace overview in ml.azure.com
-**[SCREENSHOT]** Data asset `telco-churn-raw` (versions tab)
+**[SCREENSHOT]** Data assets `telco-churn-raw` and `telco-churn-prepared` (versions tab, tags)
 **[SCREENSHOT]** Compute cluster `cpu-cluster`
 **[SCREENSHOT]** Pipeline graph (prepare-data → train-models) of a completed run
 **[SCREENSHOT]** Child runs with metrics: the three candidate models compared (MLflow)
 **[SCREENSHOT]** A confusion matrix image logged by MLflow
 **[SCREENSHOT]** Model registry: `churn-model` with its versions and tags
 
-Training code logs to **MLflow**; Azure ML collects this automatically, so every
-candidate's parameters, metrics and confusion matrix appear in the Studio and runs can be
-compared side by side.
+**Logging.** The training code logs to **MLflow**, which Azure ML hosts for the workspace.
+Every pipeline run creates one child run per candidate model (`logistic_regression`,
+`random_forest`, `hist_gradient_boosting`) with its hyperparameters, its five metrics and a
+confusion-matrix image; the parent run logs the winner (`best_model`, `best_roc_auc`, ...).
+Runs can be compared side by side in the Studio, and the standard output of every step
+(`std_log.txt`) is kept with the job.
+
+**Lineage.** Every registered model can be traced back to the exact data and code:
+model version → pipeline job → `telco-churn-prepared` version → `telco-churn-raw` version
+(pinned explicitly when the pipeline is submitted) → git commit.
 
 ## 3. The FastAPI service
 
@@ -124,11 +132,37 @@ model that was downloaded from the Azure ML model registry.
 All these systems talk to the same HTTP endpoint inside the company network, so the model
 can be retrained and replaced without any change to these applications.
 
+### Updating the model with newer data
+Customer behaviour changes (new contracts, prices, competitors), so the model has to be
+retrained regularly. The project is built so that this needs no manual steps:
+
+1. **New data arrives.** Each month the CRM exports the customers of the last period together
+   with whether they actually left. Because every prediction is stored in PostgreSQL with
+   the customer id, the input features and the model version, those predictions can be
+   joined with the real outcome. This becomes new labelled training data, and also shows how
+   accurate the production model really was (a feedback loop).
+2. **New data version.** The export replaces `data/telco_churn.csv` (or is uploaded to the
+   datastore). `scripts/register_assets.sh` sees that the content hash changed and creates a
+   new version of the `telco-churn-raw` data asset. Old versions stay available, so earlier
+   models can always be reproduced.
+3. **Retraining.** The MLOps workflow runs (by hand, on a push, or on a schedule, e.g. a monthly
+   `cron` trigger). The Azure ML pipeline trains on the new data version, registers a new
+   `telco-churn-prepared` version and a new `churn-model` version.
+4. **Quality gate.** The new model is compared with the model the production API is serving
+   (`GET /model`). Only if it is at least 0.80 ROC-AUC **and** better than production does the
+   workflow continue; otherwise it stops and the model is tagged `rejected` in the registry.
+5. **Rollout.** A new image `churn-api:model-v<N>-<git sha>` is built and rolled out to
+   Kubernetes with zero downtime. The CRM, call-center app and dashboard keep calling the same
+   endpoint and immediately get predictions from the new model; `/model` and `/health` show
+   which version is live.
+6. **Rollback.** If something is wrong after all, `kubectl rollout undo` returns to the
+   previous image in seconds, because every version is kept as its own image tag.
+
 ## 4. Docker & Kubernetes
 
 **Docker** (`api/Dockerfile`): `python:3.10-slim`; dependencies are installed in a separate
 layer for fast rebuilds; the container runs as a **non-root user**, has a `HEALTHCHECK`,
-and the model version is baked in as a build argument. `docker-compose.yml` starts the API
+and the model version and git commit are baked in as build arguments and OCI labels. `docker-compose.yml` starts the API
 together with PostgreSQL for local testing.
 
 **Kubernetes** (`k8s/`, applied with `kubectl apply -k k8s/`):
@@ -153,25 +187,45 @@ together with PostgreSQL for local testing.
 **[SCREENSHOT]** `kubectl -n churn get all,pvc,hpa`
 **[SCREENSHOT]** API reached through the Kubernetes service/ingress
 **[SCREENSHOT]** `kubectl -n churn get hpa -w` during the load test (2 → 5 replicas)
-**[SCREENSHOT]** (optional) rollout to a new model version: `kubectl rollout status`
+**[SCREENSHOT]** `kubectl -n churn rollout history deployment/churn-api` (change-cause per model version)
 
 ## 5. Automation
 
-* **Version control**: all code, Azure ML configuration (YAML) and Kubernetes manifests are
-  in Git. Data is versioned as an Azure ML **data asset** and models in the Azure ML **model
-  registry**, each model tagged with the pipeline job and the git commit that produced it.
-  Docker images are tagged `model-v<N>`, so you can always trace image → model → job →
-  data version → code commit.
+* **Version control** of everything the pipeline uses:
+  * **Code**: training code, API, Azure ML configuration (YAML), Kubernetes manifests and
+    workflows are in Git.
+  * **Data**: raw and transformed data are Azure ML **data assets**. The raw data only gets a
+    new version when its content hash changes, so versions mean something.
+  * **Model**: the Azure ML **model registry**, every version tagged with git commit, pipeline
+    job, data versions and the quality-gate result.
+  * **API**: the API has a semantic version in the code (`API_VERSION = "1.1.0"`). Every image
+    is tagged `model-v<N>-<git sha>` and carries both as OCI labels; `/health` and `/model`
+    return `api_version`, `git_sha` and `model_version`; and each Kubernetes revision is
+    annotated with the model version, commit and workflow run (`kubectl rollout history`).
+  So for whatever is running you can trace: API revision → image → model → pipeline job →
+  data versions → code commit.
 * **CI** (`.github/workflows/ci.yml`): on each push and pull request: install, train a quick
   model, run the 9 pytest tests and build the Docker image.
-* **MLOps pipeline** (`.github/workflows/mlops.yml`), started by hand or, when enabled, by
-  changes in `src/` or `azureml/`:
-  1. `train`: update data asset and environment, run the Azure ML pipeline, register the new
-     model version, keep the model files as a workflow artifact.
-  2. `build`: build the image `churn-api:model-v<N>` with that model and push a copy to GitHub
-     Container Registry.
-  3. `deploy`: `kubectl set image` to the new version, wait for the zero-downtime rollout and
-     run a smoke test inside the cluster.
+* **MLOps pipeline** (`.github/workflows/mlops.yml`):
+  1. `train`: version data and environment (only if changed), run the Azure ML pipeline,
+     register the prepared data and the model, then run the **quality gate**
+     (`scripts/quality_gate.py`).
+  2. `build`: build `churn-api:model-v<N>-<git sha>` and push a copy to GitHub Container Registry.
+  3. `deploy`: apply the manifests with the new tag, annotate the revision, wait for the
+     zero-downtime rollout, and run a smoke test in the cluster that checks the new model
+     version is really live.
+* **Dynamic pipeline: checks and skipped tasks**
+  * *Trigger checks*: automatic runs only start for pushes to `main` that change `src/` or
+    `azureml/` (path filters), and only when the repository variable `AZURE_ENABLED` is
+    `true`. Changing the report or the API code does not retrain the model.
+  * *Skipping work that is not needed*: the data asset and the environment are only
+    re-registered when their content hash changed.
+  * *Quality gate*: if the new model's ROC-AUC is below 0.80 or not better than the model
+    in production, `build` and `deploy` are **skipped** and the model is tagged `rejected`.
+    The decision and the numbers are written to the run's summary page.
+  * *Manual inputs*: `force_deploy` overrides the gate (e.g. to roll out an API code change
+    with the same model) and `deploy: false` builds without deploying.
+  * *Smoke test*: the run fails if the API in the cluster does not report the new model version.
 * **Self-hosted runner**: the workflow runs on a GitHub Actions runner on my laptop
   (`roxana-laptop`, label `laptop`). Two reasons:
   * The shared "MCT STUDENT" subscription gives me Contributor on one resource group only.
@@ -187,12 +241,14 @@ together with PostgreSQL for local testing.
 * **Cost control**: the compute cluster uses a small VM and scales to zero nodes after 3 minutes.
 
 **[SCREENSHOT]** GitHub Actions: successful CI run
-**[SCREENSHOT]** GitHub Actions: MLOps workflow with train → build → deploy
+**[SCREENSHOT]** GitHub Actions: MLOps workflow with train → build → deploy (all green)
+**[SCREENSHOT]** GitHub Actions: a run where the quality gate **skipped** build and deploy, with the gate summary
+**[SCREENSHOT]** Settings → Actions → Runners: `roxana-laptop` online
 
 ### Possible next steps
-* Only promote a new model if its ROC-AUC beats the current production model.
-* Scheduled retraining (cron trigger) once new labelled data arrives.
+* Scheduled retraining (monthly `cron` trigger) once new labelled data arrives.
 * Drift monitoring on the stored predictions in PostgreSQL.
+* GitHub-hosted runners with OIDC login and a cloud cluster (AKS) in a real company setup.
 
 ## 6. Source code
 Repository (private): https://github.com/brumaroxana/mlops-churn-prediction

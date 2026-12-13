@@ -11,6 +11,7 @@ GET  /predictions         history of stored predictions (PostgreSQL)
 GET  /predictions/stats   aggregate numbers for a dashboard
 """
 import io
+import os
 from contextlib import asynccontextmanager
 
 import pandas as pd
@@ -22,6 +23,11 @@ from sqlalchemy.orm import Session
 from .db import PredictionRecord, SessionLocal, init_db
 from .model import ChurnModel
 from .schemas import BatchRequest, BatchResponse, Customer, Prediction, StoredPrediction
+
+# API version: bumped by hand when the API contract changes (semantic versioning).
+# GIT_SHA is the commit the image was built from (Docker build argument).
+API_VERSION = "1.1.0"
+GIT_SHA = os.getenv("GIT_SHA", "local")
 
 state: dict = {}
 
@@ -38,7 +44,7 @@ app = FastAPI(
     title="TelcoNova Churn Prediction API",
     description="Predicts which customers are likely to cancel their subscription. "
     "Model trained with an Azure Machine Learning pipeline.",
-    version="1.0.0",
+    version=API_VERSION,
     lifespan=lifespan,
 )
 
@@ -65,13 +71,21 @@ def score_and_store(customers: list[Customer], source: str, db: Session) -> list
 
 @app.get("/health", tags=["ops"])
 def health():
-    return {"status": "ok", "model_loaded": "model" in state}
+    model = state.get("model")
+    return {
+        "status": "ok",
+        "model_loaded": model is not None,
+        "api_version": API_VERSION,
+        "git_sha": GIT_SHA,
+        "model_version": model.version if model else None,
+    }
 
 
 @app.get("/model", tags=["ops"])
 def model_info():
     model = state["model"]
-    return {"version": model.version, "threshold": model.threshold, **model.info}
+    return {"version": model.version, "api_version": API_VERSION, "git_sha": GIT_SHA,
+            "threshold": model.threshold, **model.info}
 
 
 @app.post("/predict", response_model=Prediction, tags=["predict"])

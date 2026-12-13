@@ -27,11 +27,7 @@ fi
 echo ">> Compute cluster (small VM, scales to 0 when idle)"
 az ml compute create --file azureml/compute.yml $AML --output none
 
-echo ">> Data asset"
-if [ ! -f data/telco_churn.csv ]; then bash scripts/download_data.sh; fi
-az ml data create --file azureml/data.yml $AML --output none
-
-echo ">> Training environment (image build runs on first job)"
-az ml environment create --file azureml/environment.yml $AML --output none
+echo ">> Data asset and training environment (new version only when the content changed)"
+bash scripts/register_assets.sh
 
 echo "Done. Open https://ml.azure.com to see workspace $WS."

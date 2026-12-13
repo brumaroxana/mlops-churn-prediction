@@ -71,3 +71,8 @@ Setup (once): download the runner from *Settings → Actions → Runners → New
 into `C:\Users\<you>\actions-runner`, run `config.cmd ... --labels laptop`.
 Start it before running the workflow with `C:\Users\<you>\actions-runner\start-runner.cmd`
 (puts Git Bash first in PATH so `shell: bash` steps don't use WSL).
+
+The workflow skips `build` and `deploy` when the **quality gate** (`scripts/quality_gate.py`) rejects the
+new model: ROC-AUC below 0.80, or not better than the model the production API serves (`GET /model`).
+Run it with `force_deploy` to deploy anyway. Data and environment versions are only created when
+their content changed (`scripts/register_assets.sh`).

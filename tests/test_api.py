@@ -21,7 +21,9 @@ def client():
 
 
 def test_health(client):
-    assert client.get("/health").json() == {"status": "ok", "model_loaded": True}
+    body = client.get("/health").json()
+    assert body["status"] == "ok" and body["model_loaded"] is True
+    assert body["api_version"] and body["git_sha"] and body["model_version"]
 
 
 def test_model_info(client):

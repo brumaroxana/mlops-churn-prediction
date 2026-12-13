@@ -1,4 +1,4 @@
-# MLOps pipeline: retrain in Azure ML -> register model -> build image -> deploy to Kubernetes.
+# MLOps pipeline: version data -> retrain in Azure ML -> quality gate -> build image -> deploy to Kubernetes.
 #
 # Runs on a self-hosted runner on my laptop (label "laptop"):
 # - the shared "MCT STUDENT" subscription only gives me Contributor on one resource group, so I
@@ -7,13 +7,17 @@
 # - the Kubernetes cluster (Docker Desktop) runs on the same laptop, so the image built here is
 #   directly available to the cluster.
 #
-# Start it by hand (Actions tab -> "MLOps - train, package, deploy" -> Run workflow), or set the
-# repository variable AZURE_ENABLED=true to also run it on pushes that change src/ or azureml/.
+# Triggers: by hand (Actions tab -> Run workflow), or - when the repository variable
+# AZURE_ENABLED=true - on pushes to main that change the training code or Azure ML config.
 name: MLOps - train, package, deploy
 
 on:
   workflow_dispatch:
     inputs:
+      force_deploy:
+        description: Deploy even if the new model is not better than production (skip the quality gate)
+        type: boolean
+        default: false
       deploy:
         description: Deploy to Kubernetes after building
         type: boolean
@@ -32,35 +36,49 @@ defaults:
   run:
     shell: bash
 
+env:
+  MIN_ROC_AUC: "0.80"
+
 jobs:
   train:
     if: github.event_name == 'workflow_dispatch' || vars.AZURE_ENABLED == 'true'
     runs-on: [self-hosted, laptop]
     outputs:
       model_version: ${{ steps.train.outputs.model_version }}
+      promote: ${{ steps.gate.outputs.promote }}
     steps:
       - uses: actions/checkout@v4
       - name: Check Azure login
         run: az account show --subscription "MCT STUDENT" --query "{subscription:name,user:user.name}" --output table
-      - run: bash scripts/download_data.sh
-      - name: Update data asset and environment (new version only if they changed)
-        run: |
-          source scripts/config.sh
-          az ml data create --file azureml/data.yml $AML --output none
-          az ml environment create --file azureml/environment.yml $AML --output none
-      - name: Run Azure ML pipeline and register model
+      - name: Version data and environment (new version only if the content changed)
+        run: bash scripts/register_assets.sh
+      - name: Run Azure ML pipeline, register prepared data and model
         id: train
         run: bash scripts/azure_train.sh
+      - name: Quality gate (compare with the model in production)
+        id: gate
+        run: |
+          python scripts/quality_gate.py --min-auc "$MIN_ROC_AUC" \
+            --force "${{ github.event_name == 'workflow_dispatch' && inputs.force_deploy }}"
+      - name: Record the gate decision on the registered model
+        run: |
+          source scripts/config.sh
+          STATUS=$([ "${{ steps.gate.outputs.promote }}" = "true" ] && echo promoted || echo rejected)
+          az ml model update --name "$MODEL_NAME" --version "${{ steps.train.outputs.model_version }}" $AML \
+            --set "tags.status=$STATUS" "tags.gate_reason=${{ steps.gate.outputs.reason }}" --output none
+          echo "Model v${{ steps.train.outputs.model_version }}: $STATUS"
       - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.promote == 'true'
         with:
           name: model-v${{ steps.train.outputs.model_version }}
           path: api/model
 
   build:
     needs: train
+    if: needs.train.outputs.promote == 'true'
     runs-on: [self-hosted, laptop]
     outputs:
-      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -70,33 +88,42 @@ jobs:
       - id: meta
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=churn-api:model-v${{ needs.train.outputs.model_version }}" >> "$GITHUB_OUTPUT"
+          # Image tag = model version + code version, e.g. model-v3-1a2b3c4
+          echo "tag=model-v${{ needs.train.outputs.model_version }}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "remote=ghcr.io/$OWNER/churn-api" >> "$GITHUB_OUTPUT"
       - name: Build image (stays in the local Docker engine, which Kubernetes uses)
         run: |
-          docker build --build-arg MODEL_VERSION=${{ needs.train.outputs.model_version }} \
-            -t ${{ steps.meta.outputs.image }} api
+          docker build \
+            --build-arg MODEL_VERSION=${{ needs.train.outputs.model_version }} \
+            --build-arg GIT_SHA=${GITHUB_SHA::7} \
+            -t churn-api:${{ steps.meta.outputs.tag }} api
       - name: Push a copy to GitHub Container Registry
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          for tag in model-v${{ needs.train.outputs.model_version }} latest; do
-            docker tag ${{ steps.meta.outputs.image }} ${{ steps.meta.outputs.remote }}:$tag
+          for tag in ${{ steps.meta.outputs.tag }} latest; do
+            docker tag churn-api:${{ steps.meta.outputs.tag }} ${{ steps.meta.outputs.remote }}:$tag
             docker push ${{ steps.meta.outputs.remote }}:$tag
           done
 
   deploy:
-    needs: build
+    needs: [train, build]
     if: github.event_name == 'push' || inputs.deploy
     runs-on: [self-hosted, laptop]
     steps:
       - uses: actions/checkout@v4
-      - name: Apply manifests and roll out the new model version
+      - name: Apply manifests with the new image tag
         run: |
           kubectl config use-context docker-desktop
+          # Put the new tag in the kustomization first, so `apply` goes straight to the new version
+          sed -i "s/newTag: .*/newTag: ${{ needs.build.outputs.tag }}/" k8s/kustomization.yaml
           kubectl apply -k k8s/
-          kubectl -n churn set image deployment/churn-api api=${{ needs.build.outputs.image }}
+          # Shows up in `kubectl rollout history`: which model, code and workflow run is deployed
+          kubectl -n churn annotate deployment/churn-api --overwrite \
+            kubernetes.io/change-cause="model v${{ needs.train.outputs.model_version }}, git ${GITHUB_SHA::7}, workflow run #${{ github.run_number }}"
           kubectl -n churn rollout status deployment/churn-api --timeout=240s
-      - name: Smoke test
+      - name: Smoke test (new model version is live)
         run: |
-          kubectl -n churn run smoke-test --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
-            curl -sf http://churn-api/model
+          HEALTH=$(kubectl -n churn run smoke-test-${{ github.run_id }} --rm -i --restart=Never --quiet \
+            --image=curlimages/curl:8.11.1 -- curl -sf http://churn-api/health)
+          echo "$HEALTH"
+          echo "$HEALTH" | grep -q "\"model_version\":\"${{ needs.train.outputs.model_version }}\""

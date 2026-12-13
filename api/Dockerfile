@@ -17,7 +17,12 @@ COPY app ./app
 COPY model ./model
 
 ARG MODEL_VERSION=local
-ENV MODEL_VERSION=${MODEL_VERSION}
+ARG GIT_SHA=local
+ENV MODEL_VERSION=${MODEL_VERSION} \
+    GIT_SHA=${GIT_SHA}
+LABEL org.opencontainers.image.title="churn-api" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.version="model-v${MODEL_VERSION}"
 
 RUN useradd --create-home --uid 1000 appuser && mkdir /data && chown appuser /data
 USER appuser
