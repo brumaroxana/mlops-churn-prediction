@@ -61,12 +61,13 @@ uses a self-signed certificate. Then the API is also at http://churn.localhost/d
 
 ## 5. GitHub Actions
 * `ci.yml` runs on every push/PR: trains a model, runs pytest, builds the image.
-* `mlops.yml` runs on changes in `src/` or `azureml/` (or manually): Azure ML pipeline → model
-  registry → image `ghcr.io/<owner>/churn-api:model-v<N>` → rollout on Kubernetes.
+* `mlops.yml` (manual, or on changes in `src/`/`azureml/` when the repository variable
+  `AZURE_ENABLED=true`): Azure ML pipeline → model registry → image `churn-api:model-v<N>`
+  (also pushed to `ghcr.io/<owner>/churn-api`) → rollout on Kubernetes → smoke test.
 
-Secrets/variables needed:
-| Name | Type | How |
-|---|---|---|
-| `AZURE_CREDENTIALS` | secret | `az ad sp create-for-rbac --name gh-churn --role contributor --scopes /subscriptions/<id>/resourceGroups/rg-mlops-churn --json-auth` |
-| `AZURE_ENABLED` | variable | `true` to run `mlops.yml` automatically on pushes (manual runs always work) |
-| `DEPLOY_TO_K8S` | variable | `true` to enable the deploy job (needs a self-hosted runner on the machine with the cluster) |
+`mlops.yml` runs on a **self-hosted runner** with label `laptop`: the machine that has `az login`
+done for the "MCT STUDENT" subscription and the Docker Desktop Kubernetes cluster.
+Setup (once): download the runner from *Settings → Actions → Runners → New self-hosted runner*
+into `C:\Users\<you>\actions-runner`, run `config.cmd ... --labels laptop`.
+Start it before running the workflow with `C:\Users\<you>\actions-runner\start-runner.cmd`
+(puts Git Bash first in PATH so `shell: bash` steps don't use WSL).

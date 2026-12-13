@@ -164,14 +164,27 @@ together with PostgreSQL for local testing.
   data version → code commit.
 * **CI** (`.github/workflows/ci.yml`): on each push and pull request: install, train a quick
   model, run the 9 pytest tests and build the Docker image.
-* **MLOps pipeline** (`.github/workflows/mlops.yml`), triggered by changes in `src/` or
-  `azureml/`, or by hand:
-  1. `train`: log in to Azure, update data asset and environment, run the Azure ML pipeline,
-     register the new model version.
-  2. `build`: build the image with that model and push it to GitHub Container Registry.
-  3. `deploy`: on a self-hosted runner next to the cluster, `kubectl set image` + wait for
-     the rollout.
-* **Cost control**: the compute cluster scales to zero nodes after 5 minutes.
+* **MLOps pipeline** (`.github/workflows/mlops.yml`), started by hand or, when enabled, by
+  changes in `src/` or `azureml/`:
+  1. `train`: update data asset and environment, run the Azure ML pipeline, register the new
+     model version, keep the model files as a workflow artifact.
+  2. `build`: build the image `churn-api:model-v<N>` with that model and push a copy to GitHub
+     Container Registry.
+  3. `deploy`: `kubectl set image` to the new version, wait for the zero-downtime rollout and
+     run a smoke test inside the cluster.
+* **Self-hosted runner**: the workflow runs on a GitHub Actions runner on my laptop
+  (`roxana-laptop`, label `laptop`). Two reasons:
+  * The shared "MCT STUDENT" subscription gives me Contributor on one resource group only.
+    Contributor cannot create role assignments, so I cannot create a service principal for
+    GitHub's cloud runners. The self-hosted runner uses my own `az login` instead, and no
+    Azure secret has to be stored in GitHub.
+  * The Kubernetes cluster (Docker Desktop) runs on the same laptop, so a cloud runner could
+    not reach it, and the image built by the runner is immediately available to the cluster.
+
+  In a company setup, the runner would be a GitHub-hosted runner that logs in with a service
+  principal using OIDC federated credentials (no password), and deploys to a cloud cluster
+  such as AKS. Only the login and the target cluster change; the workflow steps stay the same.
+* **Cost control**: the compute cluster uses a small VM and scales to zero nodes after 3 minutes.
 
 **[SCREENSHOT]** GitHub Actions: successful CI run
 **[SCREENSHOT]** GitHub Actions: MLOps workflow with train → build → deploy

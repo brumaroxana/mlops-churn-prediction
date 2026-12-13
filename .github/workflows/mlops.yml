@@ -1,5 +1,14 @@
-# MLOps pipeline: retrain in Azure ML -> register model -> build & push image -> deploy to Kubernetes.
-# Runs when training code / Azure ML config changes on main, or by hand (Actions tab -> Run workflow).
+# MLOps pipeline: retrain in Azure ML -> register model -> build image -> deploy to Kubernetes.
+#
+# Runs on a self-hosted runner on my laptop (label "laptop"):
+# - the shared "MCT STUDENT" subscription only gives me Contributor on one resource group, so I
+#   cannot create a service principal for GitHub-hosted runners. The runner uses my own `az login`.
+#   (In a company this would be a service principal with OIDC federated credentials instead.)
+# - the Kubernetes cluster (Docker Desktop) runs on the same laptop, so the image built here is
+#   directly available to the cluster.
+#
+# Start it by hand (Actions tab -> "MLOps - train, package, deploy" -> Run workflow), or set the
+# repository variable AZURE_ENABLED=true to also run it on pushes that change src/ or azureml/.
 name: MLOps - train, package, deploy
 
 on:
@@ -19,21 +28,22 @@ permissions:
   contents: read
   packages: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   train:
-    # Automatic runs only once Azure is connected (repository variable AZURE_ENABLED=true)
     if: github.event_name == 'workflow_dispatch' || vars.AZURE_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, laptop]
     outputs:
       model_version: ${{ steps.train.outputs.model_version }}
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS }}
-      - run: az extension add --name ml --only-show-errors
+      - name: Check Azure login
+        run: az account show --subscription "MCT STUDENT" --query "{subscription:name,user:user.name}" --output table
       - run: bash scripts/download_data.sh
-      - name: Update data asset (new version only if the file changed)
+      - name: Update data asset and environment (new version only if they changed)
         run: |
           source scripts/config.sh
           az ml data create --file azureml/data.yml $AML --output none
@@ -43,50 +53,50 @@ jobs:
         run: bash scripts/azure_train.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: model
+          name: model-v${{ steps.train.outputs.model_version }}
           path: api/model
 
   build:
     needs: train
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, laptop]
     outputs:
       image: ${{ steps.meta.outputs.image }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: model
+          name: model-v${{ needs.train.outputs.model_version }}
           path: api/model
       - id: meta
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/$OWNER/churn-api:model-v${{ needs.train.outputs.model_version }}" >> "$GITHUB_OUTPUT"
-          echo "latest=ghcr.io/$OWNER/churn-api:latest" >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: api
-          push: true
-          build-args: MODEL_VERSION=${{ needs.train.outputs.model_version }}
-          tags: |
-            ${{ steps.meta.outputs.image }}
-            ${{ steps.meta.outputs.latest }}
+          echo "image=churn-api:model-v${{ needs.train.outputs.model_version }}" >> "$GITHUB_OUTPUT"
+          echo "remote=ghcr.io/$OWNER/churn-api" >> "$GITHUB_OUTPUT"
+      - name: Build image (stays in the local Docker engine, which Kubernetes uses)
+        run: |
+          docker build --build-arg MODEL_VERSION=${{ needs.train.outputs.model_version }} \
+            -t ${{ steps.meta.outputs.image }} api
+      - name: Push a copy to GitHub Container Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          for tag in model-v${{ needs.train.outputs.model_version }} latest; do
+            docker tag ${{ steps.meta.outputs.image }} ${{ steps.meta.outputs.remote }}:$tag
+            docker push ${{ steps.meta.outputs.remote }}:$tag
+          done
 
   deploy:
-    # The cluster runs on my own machine (k3d), so this job runs on a self-hosted runner there.
-    # Enable with repository variable DEPLOY_TO_K8S=true.
     needs: build
-    if: vars.DEPLOY_TO_K8S == 'true' && (github.event_name == 'push' || inputs.deploy)
-    runs-on: self-hosted
+    if: github.event_name == 'push' || inputs.deploy
+    runs-on: [self-hosted, laptop]
     steps:
       - uses: actions/checkout@v4
-      - name: Apply manifests and roll out the new image
-        shell: bash
+      - name: Apply manifests and roll out the new model version
         run: |
+          kubectl config use-context docker-desktop
           kubectl apply -k k8s/
           kubectl -n churn set image deployment/churn-api api=${{ needs.build.outputs.image }}
-          kubectl -n churn rollout status deployment/churn-api --timeout=180s
+          kubectl -n churn rollout status deployment/churn-api --timeout=240s
+      - name: Smoke test
+        run: |
+          kubectl -n churn run smoke-test --rm -i --restart=Never --image=curlimages/curl:8.11.1 -- \
+            curl -sf http://churn-api/model
