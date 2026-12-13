@@ -11,3 +11,6 @@ data/
 
 # Models come from the Azure ML model registry (scripts/azure_train.sh)
 api/model/
+
+# Generated from report/REPORT.md by scripts/build_report.py (the PDF is committed)
+report/REPORT.html

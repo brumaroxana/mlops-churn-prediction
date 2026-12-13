@@ -9,4 +9,4 @@ resources:
 images:
   - name: churn-api
     newName: churn-api
-    newTag: model-v2
+    newTag: model-v4-c1484ab

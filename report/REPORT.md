@@ -2,8 +2,6 @@
 
 *Roxana Bruma — MLOps home assignment 2026-2027*
 
-> Draft. Sections marked **[SCREENSHOT]** need a screenshot.
-
 ## 1. The project
 
 ### 1.1 The company and the problem
@@ -68,13 +66,35 @@ the setup can be repeated and is under version control.
 | Pipeline `churn-training-pipeline` | `azureml/pipeline.yml` | Two steps: `prepare-data` → `train-models` |
 | Model `churn-model` | `scripts/azure_train.sh` | Registered in the model registry, tagged with the pipeline job, git commit, raw and prepared data versions, and the quality-gate decision (`promoted`/`rejected`) |
 
-**[SCREENSHOT]** Workspace overview in ml.azure.com
-**[SCREENSHOT]** Data assets `telco-churn-raw` and `telco-churn-prepared` (versions tab, tags)
-**[SCREENSHOT]** Compute cluster `cpu-cluster`
-**[SCREENSHOT]** Pipeline graph (prepare-data → train-models) of a completed run
-**[SCREENSHOT]** Child runs with metrics: the three candidate models compared (MLflow)
-**[SCREENSHOT]** A confusion matrix image logged by MLflow
-**[SCREENSHOT]** Model registry: `churn-model` with its versions and tags
+![Figure 1 – Azure ML workspace mlw-churn-bruma, created with scripts/azure_setup.sh in the resource group mlops-backup of the shared MCT STUDENT subscription. Azure created the linked storage account, container registry, key vault and Application Insights; the MLflow tracking URI is the workspace's own MLflow server.](screenshots/01-workspace.png)
+*Figure 1 – Azure ML workspace mlw-churn-bruma, created with scripts/azure_setup.sh in the resource group mlops-backup of the shared MCT STUDENT subscription. Azure created the linked storage account, container registry, key vault and Application Insights; the MLflow tracking URI is the workspace's own MLflow server.*
+
+![Figure 2 – Data asset telco-churn-raw, stored in the workspace blob storage. The SHA-256 tag is used to create a new version only when the file changes. Versions 1 and 2 were created before this check existed and hold the same data; later runs reuse version 3.](screenshots/02-data-raw.png)
+*Figure 2 – Data asset telco-churn-raw, stored in the workspace blob storage. The SHA-256 tag is used to create a new version only when the file changes. Versions 1 and 2 were created before this check existed and hold the same data; later runs reuse version 3.*
+
+![Figure 3 – Transformed data: the output of prepare-data (cleaned data, stratified 80/20 train/test split) is registered after every run as a new version of telco-churn-prepared, tagged with the raw data version and the pipeline job that produced it.](screenshots/03-data-prepared.png)
+*Figure 3 – Transformed data: the output of prepare-data (cleaned data, stratified 80/20 train/test split) is registered after every run as a new version of telco-churn-prepared, tagged with the raw data version and the pipeline job that produced it.*
+
+![Figure 4 – Compute cluster cpu-cluster (Standard_DS11_v2, about $0.21/hour). It scales between 0 and 1 node and back to 0 after 180 seconds idle, so it only costs money while a pipeline runs.](screenshots/04-compute-cluster.png)
+*Figure 4 – Compute cluster cpu-cluster (Standard_DS11_v2, about $0.21/hour). It scales between 0 and 1 node and back to 0 after 180 seconds idle, so it only costs money while a pipeline runs.*
+
+![Figure 5 – Pipeline runs of the experiment churn-prediction. The first run took about 15 minutes because Azure built the environment image; later runs reuse it and take about 2 minutes.](screenshots/05-pipeline-runs.png)
+*Figure 5 – Pipeline runs of the experiment churn-prediction. The first run took about 15 minutes because Azure built the environment image; later runs reuse it and take about 2 minutes.*
+
+![Figure 6 – Pipeline graph of a completed run: prepare-data → train-models, with the versioned raw data as input and the prepared data and model as outputs.](screenshots/06-pipeline-graph.png)
+*Figure 6 – Pipeline graph of a completed run: prepare-data → train-models, with the versioned raw data as input and the prepared data and model as outputs.*
+
+![Figure 7 – Logging with MLflow: the train-models step creates one child run per candidate model, each with its hyperparameters, metrics and a confusion matrix.](screenshots/07-mlflow-child-runs.png)
+*Figure 7 – Logging with MLflow: the train-models step creates one child run per candidate model, each with its hyperparameters, metrics and a confusion matrix.*
+
+![Figure 8 – Confusion matrix of the random forest on the 1,409 test customers, logged by MLflow: 282 of the 374 churners are found (recall 0.754); 241 loyal customers are flagged unnecessarily, which costs only a retention call.](screenshots/08-confusion-matrix.png)
+*Figure 8 – Confusion matrix of the random forest on the 1,409 test customers, logged by MLflow: 282 of the 374 churners are found (recall 0.754); 241 loyal customers are flagged unnecessarily, which costs only a retention call.*
+
+![Figure 9a – Model registry: every pipeline run registers a new churn-model version, linked to its job. Versions 1 and 2 were created before the quality gate and data tags were added.](screenshots/09a-model-registry.png)
+*Figure 9a – Model registry: every pipeline run registers a new churn-model version, linked to its job. Versions 1 and 2 were created before the quality gate and data tags were added.*
+
+![Figure 9b – Tags of model version 4: the quality-gate decision (status: promoted, reason: manual override). Version 3 carries status: rejected; every version also records its git commit, pipeline job and the raw and prepared data versions.](screenshots/09b-model-tags.png)
+*Figure 9b – Tags of model version 4: the quality-gate decision (status: promoted, reason: manual override). Version 3 carries status: rejected; every version also records its git commit, pipeline job and the raw and prepared data versions.*
 
 **Logging.** The training code logs to **MLflow**, which Azure ML hosts for the workspace.
 Every pipeline run creates one child run per candidate model (`logistic_regression`,
@@ -113,9 +133,23 @@ model that was downloaded from the Azure ML model registry.
   and, later, for checking predictions against which customers really left.
 * **Interactive docs** at `/docs` (Swagger UI).
 
-**[SCREENSHOT]** Swagger UI at `/docs`
-**[SCREENSHOT]** A `/predict` request and response
-**[SCREENSHOT]** `/predictions/stats` after a CSV upload
+![Figure 10 – Interactive API documentation (Swagger UI) at http://churn.localhost/docs, served from the Kubernetes cluster through the ingress.](screenshots/10-swagger.png)
+*Figure 10 – Interactive API documentation (Swagger UI) at http://churn.localhost/docs, served from the Kubernetes cluster through the ingress.*
+
+![Figure 11a – A POST /predict request for one customer.](screenshots/11a-predict-request.png)
+*Figure 11a – A POST /predict request for one customer.*
+
+![Figure 11b – The response: churn probability 0.70, will_churn true, risk level high, predicted by model version 4.](screenshots/11b-predict-response.png)
+*Figure 11b – The response: churn probability 0.70, will_churn true, risk level high, predicted by model version 4.*
+
+![Figure 11c – The documented response formats: 200 with the prediction, or 422 with a clear validation error for invalid input.](screenshots/11c-predict-response-schema.png)
+*Figure 11c – The documented response formats: 200 with the prediction, or 422 with a clear validation error for invalid input.*
+
+![Figure 12 – GET /model shows exactly what is live: model version 4, API version 1.1.0, git commit c1484ab, the algorithm and its test metrics.](screenshots/12-get-model.png)
+*Figure 12 – GET /model shows exactly what is live: model version 4, API version 1.1.0, git commit c1484ab, the algorithm and its test metrics.*
+
+![Figure 13 – GET /predictions/stats: aggregated numbers over all predictions stored in PostgreSQL, for a retention dashboard.](screenshots/13-prediction-stats.png)
+*Figure 13 – GET /predictions/stats: aggregated numbers over all predictions stored in PostgreSQL, for a retention dashboard.*
 
 ### Integration into TelcoNova's software
 1. **CRM (nightly batch)**: a scheduled job exports all active customers and sends
@@ -180,14 +214,19 @@ together with PostgreSQL for local testing.
 * Tested on Docker Desktop Kubernetes (kubeadm), with metrics-server and ingress-nginx added:
   * **Persistence**: after deleting the PostgreSQL pod, the 50 stored predictions were still
     there when the new pod started.
-  * **Autoscaling**: a load test (6 parallel clients each uploading a 1,000-customer CSV for 100 s)
-    pushed CPU to 651 % of the request; the HPA scaled from 2 to 4 to 5 pods within about a
-    minute.
+  * **Autoscaling**: a load test (6 parallel clients each uploading a 1,000-customer CSV to
+    `/predict/csv` for 2.5 minutes) pushed CPU to almost 600 % of the requested CPU; the HPA
+    scaled from 2 to 4 to 5 pods within about a minute. All 1,441 requests (about 1.44 million
+    customer predictions) succeeded, with no failed requests while the new pods started.
 
-**[SCREENSHOT]** `kubectl -n churn get all,pvc,hpa`
-**[SCREENSHOT]** API reached through the Kubernetes service/ingress
-**[SCREENSHOT]** `kubectl -n churn get hpa -w` during the load test (2 → 5 replicas)
-**[SCREENSHOT]** `kubectl -n churn rollout history deployment/churn-api` (change-cause per model version)
+![Figure 14 – All Kubernetes resources in the namespace churn: 2 API pods, PostgreSQL StatefulSet with a bound 1 GiB volume, services, the autoscaler and the ingress on churn.localhost. The old replica sets are the earlier model versions, kept for rollbacks.](screenshots/14-kubectl-get-all.png)
+*Figure 14 – All Kubernetes resources in the namespace churn: 2 API pods, PostgreSQL StatefulSet with a bound 1 GiB volume, services, the autoscaler and the ingress on churn.localhost. The old replica sets are the earlier model versions, kept for rollbacks.*
+
+![Figure 15 – Autoscaling during the load test: CPU rose far above the 70 % target and the HorizontalPodAutoscaler scaled the API from 2 to 4 to 5 pods. All 1,441 requests succeeded.](screenshots/16-autoscaling.png)
+*Figure 15 – Autoscaling during the load test: CPU rose far above the 70 % target and the HorizontalPodAutoscaler scaled the API from 2 to 4 to 5 pods. All 1,441 requests succeeded.*
+
+![Figure 16 – Rollout history: every deployment by the MLOps workflow is a new revision annotated with the model version, git commit and workflow run. Revisions 1–3 were deployed before this annotation was added.](screenshots/15-rollout-history.png)
+*Figure 16 – Rollout history: every deployment by the MLOps workflow is a new revision annotated with the model version, git commit and workflow run. Revisions 1–3 were deployed before this annotation was added.*
 
 ## 5. Automation
 
@@ -238,12 +277,23 @@ together with PostgreSQL for local testing.
   In a company setup, the runner would be a GitHub-hosted runner that logs in with a service
   principal using OIDC federated credentials (no password), and deploys to a cloud cluster
   such as AKS. Only the login and the target cluster change; the workflow steps stay the same.
+
 * **Cost control**: the compute cluster uses a small VM and scales to zero nodes after 3 minutes.
 
-**[SCREENSHOT]** GitHub Actions: successful CI run
-**[SCREENSHOT]** GitHub Actions: MLOps workflow with train → build → deploy (all green)
-**[SCREENSHOT]** GitHub Actions: a run where the quality gate **skipped** build and deploy, with the gate summary
-**[SCREENSHOT]** Settings → Actions → Runners: `roxana-laptop` online
+![Figure 17 – CI workflow on every push: install, train a model, run the tests and build the Docker image.](screenshots/17-ci-run.png)
+*Figure 17 – CI workflow on every push: install, train a model, run the tests and build the Docker image.*
+
+![Figure 18 – MLOps run where the quality gate stopped the deployment: the new model (ROC-AUC 0.8422) was not better than production v2 (0.8422), so build and deploy were skipped and the model was tagged rejected.](screenshots/18-mlops-run-gate-skip.png)
+*Figure 18 – MLOps run where the quality gate stopped the deployment: the new model (ROC-AUC 0.8422) was not better than production v2 (0.8422), so build and deploy were skipped and the model was tagged rejected.*
+
+![Figure 19 – MLOps run with all jobs green: train in Azure ML → build image churn-api:model-v4-c1484ab → zero-downtime rollout to Kubernetes and smoke test.](screenshots/19-mlops-run-deploy.png)
+*Figure 19 – MLOps run with all jobs green: train in Azure ML → build image churn-api:model-v4-c1484ab → zero-downtime rollout to Kubernetes and smoke test.*
+
+![Figure 20 – The self-hosted runner roxana-laptop (label laptop) that runs the MLOps workflow, next to the Kubernetes cluster and with access to Azure.](screenshots/20-self-hosted-runner.png)
+*Figure 20 – The self-hosted runner roxana-laptop (label laptop) that runs the MLOps workflow, next to the Kubernetes cluster and with access to Azure.*
+
+![Figure 21 – The GitHub repository with all code, Azure ML configuration, Kubernetes manifests and workflows.](screenshots/21-repository.png)
+*Figure 21 – The GitHub repository with all code, Azure ML configuration, Kubernetes manifests and workflows.*
 
 ### Possible next steps
 * Scheduled retraining (monthly `cron` trigger) once new labelled data arrives.
@@ -251,4 +301,4 @@ together with PostgreSQL for local testing.
 * GitHub-hosted runners with OIDC login and a cloud cluster (AKS) in a real company setup.
 
 ## 6. Source code
-Repository (private): https://github.com/brumaroxana/mlops-churn-prediction
+Repository: https://github.com/brumaroxana/mlops-churn-prediction
